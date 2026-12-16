@@ -2499,6 +2499,122 @@ static void lazy_data_properties(void)
     JS_FreeRuntime(rt);
 }
 
+static JSClassID host_handle_class;
+static int host_object_writes;
+
+static JSValue new_host_handle(JSContext *ctx, intptr_t id)
+{
+    JSValue obj = JS_NewObjectClass(ctx, host_handle_class);
+    assert(!JS_IsException(obj));
+    JS_SetOpaque(obj, (void *)id);
+    return obj;
+}
+
+static int host_object_write(JSContext *ctx, JSValueConst obj, JSValue *carrier,
+                             void *opaque)
+{
+    assert(opaque == &host_object_writes);
+    host_object_writes++;
+    if (JS_GetClassID(obj) != host_handle_class)
+        return 0;
+    intptr_t id = (intptr_t)JS_GetOpaque(obj, host_handle_class);
+    if (id < 0) {
+        JS_ThrowTypeError(ctx, "handle cannot be written");
+        return -1;
+    }
+    *carrier = JS_NewInt32(ctx, (int32_t)id);
+    return 1;
+}
+
+static JSValue host_object_read(JSContext *ctx, JSValueConst carrier, void *opaque)
+{
+    int32_t id;
+    assert(opaque == &host_object_writes);
+    if (JS_ToInt32(ctx, &id, carrier))
+        return JS_EXCEPTION;
+    return new_host_handle(ctx, id + 1000);
+}
+
+static void host_object_serialization(void)
+{
+    JSRuntime *rt = new_runtime();
+    JSContext *ctx = JS_NewContext(rt);
+    JSClassDef def = { .class_name = "HostHandle" };
+    JSHostObjectFunctions hf = {
+        .write = host_object_write,
+        .read = host_object_read,
+        .opaque = &host_object_writes,
+    };
+    JSValue global = JS_GetGlobalObject(ctx), value, handle, result;
+    uint8_t *buf;
+    size_t len;
+
+    JS_NewClassID(rt, &host_handle_class);
+    assert(!JS_NewClass(rt, host_handle_class, &def));
+    JS_SetHostObjectFunctions(rt, &hf);
+
+    handle = new_host_handle(ctx, 42);
+    JS_SetPropertyStr(ctx, global, "handle", handle);
+    value = eval(ctx, "({ a: handle, b: [handle], c: { plain: 1 } })");
+    assert(!JS_IsException(value));
+
+    /* Without the flag a host object is an unsupported class. */
+    buf = JS_WriteObject(ctx, &len, value, JS_WRITE_OBJ_REFERENCE);
+    assert(!buf);
+    assert(JS_HasException(ctx));
+    JS_FreeValue(ctx, JS_GetException(ctx));
+
+    /* With it, the carrier stands in, and references to it are kept. */
+    host_object_writes = 0;
+    buf = JS_WriteObject(ctx, &len, value,
+                         JS_WRITE_OBJ_REFERENCE | JS_WRITE_OBJ_HOST_OBJECT);
+    assert(buf);
+    assert(host_object_writes >= 2); /* the outer object, `c` and the handle */
+
+    /* A reader without the flag refuses the tag. */
+    result = JS_ReadObject(ctx, buf, len, JS_READ_OBJ_REFERENCE);
+    assert(JS_IsException(result));
+    JS_FreeValue(ctx, JS_GetException(ctx));
+
+    result = JS_ReadObject(ctx, buf, len,
+                           JS_READ_OBJ_REFERENCE | JS_READ_OBJ_HOST_OBJECT);
+    js_free(ctx, buf);
+    assert(!JS_IsException(result));
+    {
+        JSValue a = JS_GetPropertyStr(ctx, result, "a");
+        JSValue b = JS_GetPropertyStr(ctx, result, "b");
+        JSValue b0 = JS_GetPropertyUint32(ctx, b, 0);
+        JSValue c = JS_GetPropertyStr(ctx, result, "c");
+        JSValue plain = JS_GetPropertyStr(ctx, c, "plain");
+        assert(JS_GetClassID(a) == host_handle_class);
+        assert((intptr_t)JS_GetOpaque(a, host_handle_class) == 1042);
+        assert(JS_VALUE_GET_PTR(a) == JS_VALUE_GET_PTR(b0));
+        assert(JS_VALUE_GET_INT(plain) == 1);
+        JS_FreeValue(ctx, a);
+        JS_FreeValue(ctx, b);
+        JS_FreeValue(ctx, b0);
+        JS_FreeValue(ctx, c);
+        JS_FreeValue(ctx, plain);
+    }
+    JS_FreeValue(ctx, result);
+
+    /* An exception from the write function fails the write. */
+    JS_SetPropertyStr(ctx, global, "bad", new_host_handle(ctx, -1));
+    JS_FreeValue(ctx, value);
+    value = eval(ctx, "[bad]");
+    assert(!JS_IsException(value));
+    buf = JS_WriteObject(ctx, &len, value, JS_WRITE_OBJ_HOST_OBJECT);
+    assert(!buf);
+    result = JS_GetException(ctx);
+    assert(JS_IsError(result));
+    JS_FreeValue(ctx, result);
+
+    JS_FreeValue(ctx, value);
+    JS_FreeValue(ctx, global);
+    JS_FreeContext(ctx);
+    JS_FreeRuntime(rt);
+}
+
 int main(int argc, char **argv)
 {
     /* The fork diverges from several upstream API-test expectations. Allow
@@ -2507,6 +2623,8 @@ int main(int argc, char **argv)
         assert(argc == 2);
         if (!strcmp(argv[1], "--is-executing-js"))
             is_executing_js();
+        else if (!strcmp(argv[1], "--host-objects"))
+            host_object_serialization();
         else {
             assert(!strcmp(argv[1], "--lazy-data-properties"));
             lazy_data_properties();
