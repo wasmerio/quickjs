@@ -428,8 +428,6 @@ struct JSRuntime {
 
     /* used to allocate, free and clone SharedArrayBuffers */
     JSSharedArrayBufferFunctions sab_funcs;
-    /* used to serialize objects the serializer cannot clone */
-    JSHostObjectFunctions host_object_funcs;
 
     bool can_block; /* true if Atomics.wait can block */
     uint32_t dump_flags : 24;
@@ -2532,11 +2530,6 @@ void JS_SetSharedArrayBufferFunctions(JSRuntime *rt,
                                       const JSSharedArrayBufferFunctions *sf)
 {
     rt->sab_funcs = *sf;
-}
-
-void JS_SetHostObjectFunctions(JSRuntime *rt, const JSHostObjectFunctions *hf)
-{
-    rt->host_object_funcs = *hf;
 }
 
 /* return 0 if OK, < 0 if exception */
@@ -39440,7 +39433,6 @@ typedef enum BCTagEnum {
     BC_TAG_MAP,
     BC_TAG_SET,
     BC_TAG_SYMBOL,
-    BC_TAG_HOST_OBJECT,
 } BCTagEnum;
 
 #define BC_VERSION 28
@@ -39451,7 +39443,6 @@ typedef struct BCWriterState {
     bool allow_bytecode;
     bool allow_sab;
     bool allow_reference;
-    bool allow_host_object;
     bool allow_source;
     bool allow_debug;
     uint32_t first_atom;
@@ -39493,7 +39484,6 @@ static const char * const bc_tag_str[] = {
     "Map",
     "Set",
     "Symbol",
-    "HostObject",
 };
 
 static const char *bc_tag_name(uint8_t tag)
@@ -40093,26 +40083,6 @@ static int JS_WriteObjectRec(BCWriterState *s, JSValueConst obj)
                 }
                 p->tmp_mark = 1;
             }
-            if (s->allow_host_object &&
-                (p->class_id == JS_CLASS_OBJECT ||
-                 p->class_id >= JS_CLASS_INIT_COUNT)) {
-                JSValue carrier = JS_UNDEFINED;
-                const JSHostObjectFunctions *hf = &s->ctx->rt->host_object_funcs;
-                ret = hf->write(s->ctx, obj, &carrier, hf->opaque);
-                if (ret > 0) {
-                    bc_put_u8(s, BC_TAG_HOST_OBJECT);
-                    ret = JS_WriteObjectRec(s, carrier);
-                    JS_FreeValue(s->ctx, carrier);
-                    p->tmp_mark = 0;
-                    if (ret)
-                        goto fail;
-                    break;
-                }
-                if (ret < 0) {
-                    p->tmp_mark = 0;
-                    goto fail;
-                }
-            }
             switch(p->class_id) {
             case JS_CLASS_ARRAY:
                 ret = JS_WriteArray(s, obj);
@@ -40254,8 +40224,6 @@ uint8_t *JS_WriteObject2(JSContext *ctx, size_t *psize, JSValueConst obj,
     s->allow_bytecode = ((flags & JS_WRITE_OBJ_BYTECODE) != 0);
     s->allow_sab = ((flags & JS_WRITE_OBJ_SAB) != 0);
     s->allow_reference = ((flags & JS_WRITE_OBJ_REFERENCE) != 0);
-    s->allow_host_object = ((flags & JS_WRITE_OBJ_HOST_OBJECT) != 0) &&
-        ctx->rt->host_object_funcs.write != NULL;
     s->allow_source = ((flags & JS_WRITE_OBJ_STRIP_SOURCE) == 0);
     s->allow_debug = ((flags & JS_WRITE_OBJ_STRIP_DEBUG) == 0);
     /* XXX: could use a different version when bytecode is included */
@@ -40314,7 +40282,6 @@ typedef struct BCReaderState {
     bool allow_sab;
     bool allow_bytecode;
     bool allow_reference;
-    bool allow_host_object;
     /* object references */
     JSObject **objects;
     int objects_count;
@@ -41443,31 +41410,6 @@ static JSValue JS_ReadObjectRec(BCReaderState *s)
     case BC_TAG_SET:
         obj = JS_ReadSet(s);
         break;
-    case BC_TAG_HOST_OBJECT:
-        {
-            const JSHostObjectFunctions *hf = &ctx->rt->host_object_funcs;
-            JSValue carrier;
-            int idx = s->objects_count;
-            if (!s->allow_host_object)
-                goto invalid_tag;
-            /* the writer numbered the host object before its carrier */
-            if (BC_add_object_ref1(s, NULL))
-                return JS_EXCEPTION;
-            carrier = JS_ReadObjectRec(s);
-            if (JS_IsException(carrier))
-                return JS_EXCEPTION;
-            obj = hf->read(ctx, carrier, hf->opaque);
-            JS_FreeValue(ctx, carrier);
-            if (JS_IsException(obj))
-                return JS_EXCEPTION;
-            if (!JS_IsObject(obj)) {
-                JS_FreeValue(ctx, obj);
-                return JS_ThrowTypeError(ctx, "invalid host object");
-            }
-            if (s->allow_reference)
-                s->objects[idx] = JS_VALUE_GET_OBJ(obj);
-        }
-        break;
     case BC_TAG_SYMBOL:
         {
             JSAtom atom;
@@ -41589,8 +41531,6 @@ JSValue JS_ReadObject2(JSContext *ctx, const uint8_t *buf, size_t buf_len,
     s->allow_bytecode = ((flags & JS_READ_OBJ_BYTECODE) != 0);
     s->allow_sab = ((flags & JS_READ_OBJ_SAB) != 0);
     s->allow_reference = ((flags & JS_READ_OBJ_REFERENCE) != 0);
-    s->allow_host_object = ((flags & JS_READ_OBJ_HOST_OBJECT) != 0) &&
-        ctx->rt->host_object_funcs.read != NULL;
     if (s->allow_bytecode)
         s->first_atom = JS_ATOM_END;
     else

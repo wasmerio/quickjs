@@ -1199,21 +1199,6 @@ typedef struct {
 } JSSharedArrayBufferFunctions;
 JS_EXTERN void JS_SetSharedArrayBufferFunctions(JSRuntime *rt, const JSSharedArrayBufferFunctions *sf);
 
-/* Objects the serializer cannot clone by itself, such as an embedder's
-   wrapped native objects. With JS_WRITE_OBJ_HOST_OBJECT, `write` is asked
-   about each plain object and each object of an unsupported class: it
-   returns 0 to leave the object to the serializer, -1 on exception, or 1 and
-   sets `*carrier` to a value the serializer writes in its place (a new
-   reference). With JS_READ_OBJ_HOST_OBJECT, `read` turns the carrier back
-   into an object (a new reference, or JS_EXCEPTION). The carrier is written
-   with the same flags, so it may be a SharedArrayBuffer. */
-typedef struct {
-    int (*write)(JSContext *ctx, JSValueConst obj, JSValue *carrier, void *opaque);
-    JSValue (*read)(JSContext *ctx, JSValueConst carrier, void *opaque);
-    void *opaque;
-} JSHostObjectFunctions;
-JS_EXTERN void JS_SetHostObjectFunctions(JSRuntime *rt, const JSHostObjectFunctions *hf);
-
 typedef enum JSPromiseStateEnum {
     // argument to JS_PromiseState() was not in fact a promise
     JS_PROMISE_NOT_A_PROMISE = -1,
@@ -1400,7 +1385,6 @@ typedef struct JSSABTab {
 #define JS_WRITE_OBJ_REFERENCE (1 << 3) /* allow object references to encode arbitrary object graph */
 #define JS_WRITE_OBJ_STRIP_SOURCE  (1 << 4) /* do not write source code information */
 #define JS_WRITE_OBJ_STRIP_DEBUG   (1 << 5) /* do not write debug information */
-#define JS_WRITE_OBJ_HOST_OBJECT   (1 << 6) /* write host objects (JS_SetHostObjectFunctions) */
 JS_EXTERN uint8_t *JS_WriteObject(JSContext *ctx, size_t *psize, JSValueConst obj, int flags);
 JS_EXTERN uint8_t *JS_WriteObject2(JSContext *ctx, size_t *psize, JSValueConst obj,
                                    int flags, JSSABTab *psab_tab);
@@ -1415,7 +1399,6 @@ JS_EXTERN uint8_t *JS_WriteObject2(JSContext *ctx, size_t *psize, JSValueConst o
    writer in the same process (e.g. another Worker on the same runtime). */
 #define JS_READ_OBJ_SAB       (1 << 2) /* allow SharedArrayBuffer */
 #define JS_READ_OBJ_REFERENCE (1 << 3) /* allow object references */
-#define JS_READ_OBJ_HOST_OBJECT (1 << 4) /* allow host objects (JS_SetHostObjectFunctions) */
 JS_EXTERN JSValue JS_ReadObject(JSContext *ctx, const uint8_t *buf, size_t buf_len, int flags);
 JS_EXTERN JSValue JS_ReadObject2(JSContext *ctx, const uint8_t *buf, size_t buf_len,
                                  int flags, JSSABTab *psab_tab);
