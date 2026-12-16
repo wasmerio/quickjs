@@ -1118,6 +1118,14 @@ JS_EXTERN JSValue JS_NewArrayBuffer(JSContext *ctx, uint8_t *buf, size_t len,
 JS_EXTERN JSValue JS_NewArrayBufferCopy(JSContext *ctx, const uint8_t *buf, size_t len);
 JS_EXTERN void JS_DetachArrayBuffer(JSContext *ctx, JSValueConst obj);
 JS_EXTERN uint8_t *JS_GetArrayBuffer(JSContext *ctx, size_t *psize, JSValueConst obj);
+JS_EXTERN bool JS_IsHostArrayBuffer(JSContext *ctx, JSValueConst obj);
+JS_EXTERN int JS_HostReadArrayBuffer(JSContext *ctx, JSValueConst obj,
+                                     size_t offset, void *dest, size_t len);
+JS_EXTERN int JS_HostWriteArrayBuffer(JSContext *ctx, JSValueConst obj,
+                                      size_t offset, const void *src, size_t len);
+JS_EXTERN bool JS_GetArrayBufferReallocInfo(JSContext *ctx, JSValueConst obj,
+                                            JSReallocArrayBufferDataFunc **realloc_func,
+                                            void **opaque);
 JS_EXTERN bool JS_IsArrayBuffer(JSValueConst obj);
 // returns true or false if obj is an ArrayBuffer, -1 otherwise
 JS_EXTERN int JS_IsImmutableArrayBuffer(JSValueConst obj);
@@ -1178,6 +1186,15 @@ typedef struct {
     void *(*sab_alloc)(void *opaque, size_t size);
     void (*sab_free)(void *opaque, void *ptr);
     void (*sab_dup)(void *opaque, void *ptr);
+    bool (*sab_is_host)(void *opaque, void *ptr);
+    int (*sab_read)(void *opaque, void *ptr, size_t offset, void *dest, size_t len);
+    int (*sab_write)(void *opaque, void *ptr, size_t offset, const void *src, size_t len);
+    int (*sab_atomic)(void *opaque, void *ptr, size_t offset, int operation,
+                      int width, uint64_t value, uint64_t replacement,
+                      uint64_t *result);
+    int (*sab_wait)(void *opaque, void *ptr, size_t offset, int width,
+                    int64_t expected, int64_t timeout_nanos);
+    int (*sab_notify)(void *opaque, void *ptr, size_t offset, uint32_t count);
     void *sab_opaque;
 } JSSharedArrayBufferFunctions;
 JS_EXTERN void JS_SetSharedArrayBufferFunctions(JSRuntime *rt, const JSSharedArrayBufferFunctions *sf);
